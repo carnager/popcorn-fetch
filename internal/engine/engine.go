@@ -325,14 +325,14 @@ func (e *Engine) SyncWanted(ctx context.Context) {
 		}
 		e.ProcessRequest(ctx, req, false)
 	}
+	if wanted.RecentReleases {
+		e.syncRecent(ctx)
+	}
 	for _, show := range wanted.MonitoredShows {
 		if !show.Enabled {
 			continue
 		}
 		e.ProcessMonitoredShow(ctx, show)
-	}
-	if wanted.RecentReleases {
-		e.syncRecent(ctx)
 	}
 }
 
@@ -1130,24 +1130,25 @@ func (e *Engine) syncRecent(ctx context.Context) {
 	newest := map[string]popcorn.RecentTitle{}
 	for _, ix := range e.indexers {
 		feed, ok := ix.(interface {
-			Recent(context.Context) ([]torznab.Release, error)
+			Recent(context.Context, string) ([]torznab.Release, error)
 		})
 		if !ok {
 			continue
 		}
-		releases, err := feed.Recent(ctx)
-		if err != nil {
-			e.log.Warn("recent listing unavailable", "indexer", ix.Name(), "error", err)
-			continue
-		}
-		for _, rel := range releases {
-			kind := rel.DiscoveryKind
-			if kind == "" || rel.TMDbID <= 0 || rel.PublishedAt.IsZero() || !score.Evaluate(rel, kind, e.cfg.Quality, e.ixByName[ix.Name()]).Accepted {
+		for _, kind := range []string{"movie", "tv"} {
+			releases, err := feed.Recent(ctx, kind)
+			if err != nil {
+				e.log.Warn("recent listing unavailable", "indexer", ix.Name(), "kind", kind, "error", err)
 				continue
 			}
-			key := fmt.Sprintf("%s:%d", kind, rel.TMDbID)
-			if rel.PublishedAt.Unix() > newest[key].Added {
-				newest[key] = popcorn.RecentTitle{Kind: kind, TMDbID: rel.TMDbID, Added: rel.PublishedAt.Unix()}
+			for _, rel := range releases {
+				if rel.DiscoveryKind != kind || rel.TMDbID <= 0 || rel.PublishedAt.IsZero() || !score.Evaluate(rel, kind, e.cfg.Quality, e.ixByName[ix.Name()]).Accepted {
+					continue
+				}
+				key := fmt.Sprintf("%s:%d", kind, rel.TMDbID)
+				if rel.PublishedAt.Unix() > newest[key].Added {
+					newest[key] = popcorn.RecentTitle{Kind: kind, TMDbID: rel.TMDbID, Added: rel.PublishedAt.Unix()}
+				}
 			}
 		}
 	}

@@ -244,8 +244,16 @@ func TestRecentListingPublishesOnlyQualityMatchedIDs(t *testing.T) {
 			fmt.Fprint(w, `{"recentReleases":true}`)
 		case "/v2/torrents/video.php":
 			polls++
-			if r.URL.RawQuery != "" || r.Header.Get("apiKey") != "test-key" {
+			if r.Header.Get("apiKey") != "test-key" {
 				t.Error("wrong listing request")
+			}
+			switch r.URL.RawQuery {
+			case "subCat=series":
+				fmt.Fprint(w, `{"data":[{"id":5,"name":"Show.S01E01.1080p.WEB-DL","size":1000000000,"seeders":8,"added":1700300000,"subCat":"series","product":{"productType":"series","tmdbId":91}}]}`)
+				return
+			case "subCat=movie":
+			default:
+				t.Errorf("unexpected listing filter %q", r.URL.RawQuery)
 			}
 			fmt.Fprint(w, `{"data":[
    {"id":1,"name":"Fixture.2025.1080p.WEB-DL","size":5000000000,"seeders":12,"added":1700100000,"subCat":"movie","product":{"productType":"movie","tmdbId":91}},
@@ -256,7 +264,7 @@ func TestRecentListingPublishesOnlyQualityMatchedIDs(t *testing.T) {
 		case "/api/acquisition/recent":
 			posts++
 			raw, _ := io.ReadAll(r.Body)
-			if string(raw) != `[{"kind":"movie","tmdbId":91,"added":1700200000}]` {
+			if string(raw) != `[{"kind":"tv","tmdbId":91,"added":1700300000},{"kind":"movie","tmdbId":91,"added":1700200000}]` {
 				t.Errorf("unexpected payload %s", raw)
 			}
 			w.WriteHeader(204)
@@ -277,7 +285,7 @@ func TestRecentListingPublishesOnlyQualityMatchedIDs(t *testing.T) {
 	}
 	eng.SyncWanted(t.Context())
 	eng.SyncWanted(t.Context())
-	if polls != 1 || posts != 1 {
+	if polls != 2 || posts != 1 {
 		t.Fatalf("polls %d posts %d", polls, posts)
 	}
 }

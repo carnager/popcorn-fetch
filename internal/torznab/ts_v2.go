@@ -149,9 +149,9 @@ func (c *TSv2Client) Search(ctx context.Context, q Query) ([]Release, error) {
 	return nil, lastErr
 }
 
-// Recent uses the default newest-first video listing, without a search term.
-func (c *TSv2Client) Recent(ctx context.Context) ([]Release, error) {
-	return c.fetchVideo(ctx, "", Query{})
+// Recent gives each media type its own page of newest releases.
+func (c *TSv2Client) Recent(ctx context.Context, kind string) ([]Release, error) {
+	return c.fetchVideo(ctx, "", Query{Kind: kind})
 }
 
 func (c *TSv2Client) fetchVideo(ctx context.Context, term string, q Query) ([]Release, error) {
@@ -161,11 +161,17 @@ func (c *TSv2Client) fetchVideo(ctx context.Context, term string, q Query) ([]Re
 	params := url.Values{}
 	if term != "" {
 		params.Set("searchTerm", term)
+	} else {
+		switch q.Kind {
+		case "movie":
+			params.Set("subCat", "movie")
+		case "tv":
+			params.Set("subCat", "series")
+		default:
+			return nil, fmt.Errorf("unsupported recent category %q", q.Kind)
+		}
 	}
-	endpoint := c.cfg.URL + "/video.php"
-	if term != "" {
-		endpoint += "?" + params.Encode()
-	}
+	endpoint := c.cfg.URL + "/video.php?" + params.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
