@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -146,7 +147,43 @@ func (c *TSv2Client) Search(ctx context.Context, q Query) ([]Release, error) {
 			return page.Releases, nil
 		}
 	}
+	// Release names can translate only the subtitle and drop punctuation.
+	// Use a short search term for retrieval only, never for identity.
+	if q.TMDbID > 0 && ctx.Err() == nil {
+		term := shortSearchTerm(q)
+		if term != "" && !slices.Contains(queries, term) {
+			page, err := c.fetchVideo(ctx, term, q, 0)
+			if err != nil {
+				return nil, err
+			}
+			matches := slices.DeleteFunc(page.Releases, func(r Release) bool {
+				return r.TMDbID != q.TMDbID
+			})
+			if len(matches) > 0 {
+				return matches, nil
+			}
+		}
+	}
 	return nil, lastErr
+}
+
+func shortSearchTerm(q Query) string {
+	title := strings.NewReplacer("'", "", "’", "").Replace(q.Title)
+	for _, sep := range []string{":", " - ", " – ", " — "} {
+		title, _, _ = strings.Cut(title, sep)
+	}
+	words := strings.Fields(normTitle(title))
+	if len(words) == 0 {
+		return ""
+	}
+	term := strings.Join(words[:min(4, len(words))], " ")
+	if term == normTitle(q.Title) {
+		return ""
+	}
+	if q.Kind == "movie" && q.Year > 0 && !strings.Contains(term, strconv.Itoa(q.Year)) {
+		term += " " + strconv.Itoa(q.Year)
+	}
+	return term
 }
 
 // Use timestamps from the raw page. Even a page containing only rejected

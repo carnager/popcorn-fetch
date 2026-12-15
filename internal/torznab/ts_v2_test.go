@@ -156,3 +156,28 @@ func TestTSv2ProductIDAndTitleFiltering(t *testing.T) {
 		t.Fatalf("unexpected TMDb-filtered results: %+v", gotByID)
 	}
 }
+
+func TestTranslatedSubtitleFallbackRequiresTMDbID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("searchTerm") != "hot wheels lets race 2026" {
+			w.Write([]byte(`{"data":[]}`))
+			return
+		}
+		w.Write([]byte(`{"data":[
+			{"id":1,"subCat":"movie","name":"Hot.Wheels.Lets.Race.Attacke.des.T.Rex.2026","product":{"tmdbId":1802674}},
+			{"id":2,"subCat":"movie","name":"Hot.Wheels.Lets.Race.Other.2026","product":{"tmdbId":42}},
+			{"id":3,"subCat":"movie","name":"Hot Wheels Let's Race: Attack of the T-Rex 2026"}
+		]}`))
+	}))
+	defer srv.Close()
+	c := NewTSv2Client(config.IndexerConfig{URL: srv.URL, MinDelay: "0s"})
+	q := Query{Title: "Hot Wheels Let's Race: Attack of the T-Rex", Kind: "movie", Year: 2026, TMDbID: 1802674}
+	got, err := c.Search(context.Background(), q)
+	if err != nil || len(got) != 1 || got[0].TMDbID != q.TMDbID {
+		t.Fatalf("got %d matches, err %v", len(got), err)
+	}
+	q.TMDbID = 0
+	if got, err := c.Search(context.Background(), q); err != nil || len(got) != 0 {
+		t.Fatal("fallback without identity")
+	}
+}
