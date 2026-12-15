@@ -181,3 +181,16 @@ func TestTranslatedSubtitleFallbackRequiresTMDbID(t *testing.T) {
 		t.Fatal("fallback without identity")
 	}
 }
+
+func TestNumericIMDbWithLeadingZeros(t *testing.T) {
+	c := NewTSv2Client(config.IndexerConfig{})
+	data := []byte(`{"data":[
+ {"id":1,"name":"Das.grosse.Fressen.1973","product":{"tmdbId":10102,"imdbId":70130}},
+ {"id":2,"name":"Wrong","product":{"tmdbId":10103,"imdbId":70130}},
+ {"id":3,"name":"Conflict","product":{"tmdbId":10102,"imdbId":70131}}
+ ]}`)
+	page, err := c.parseResponse(data, Query{Kind: "movie", TMDbID: 10102, IMDbID: "tt0070130"})
+	if err != nil || len(page.Releases) != 1 || page.Releases[0].IMDbID != "tt0070130" {
+		t.Fatalf("expected one canonical match, got %d: %v", len(page.Releases), err)
+	}
+}

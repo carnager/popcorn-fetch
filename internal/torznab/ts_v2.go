@@ -329,7 +329,7 @@ func (c *TSv2Client) parseResponse(data []byte, q Query) (RecentPage, error) {
 		return RecentPage{}, fmt.Errorf("torrentsyndikat-v2 %s error: %s", c.cfg.Name, msg)
 	}
 
-	qIMDb := cleanIMDbNumeric(q.IMDbID)
+	qIMDb := canonicalIMDb(q.IMDbID)
 	out := make([]Release, 0, len(env.Data))
 	page := RecentPage{Next: int64(anyToInt(env.Next))}
 	for _, item := range env.Data {
@@ -362,9 +362,7 @@ func (c *TSv2Client) parseResponse(data []byte, q Query) (RecentPage, error) {
 			prodTMDb = anyToInt(item.Product.TMDbID)
 			prodTVDb = anyToInt(item.Product.TVDbID)
 			prodYear = anyToInt(item.Product.Year)
-			if rawIMDb := cleanIMDbNumeric(anyToString(item.Product.IMDbID)); rawIMDb != "" && rawIMDb != "0" {
-				prodIMDb = "tt" + rawIMDb
-			}
+			prodIMDb = canonicalIMDb(anyToString(item.Product.IMDbID))
 		}
 
 		// Authoritative ID matching when the tracker provides product IDs.
@@ -382,7 +380,7 @@ func (c *TSv2Client) parseResponse(data []byte, q Query) (RecentPage, error) {
 			idMatched = true
 		}
 		if qIMDb != "" && prodIMDb != "" {
-			if cleanIMDbNumeric(prodIMDb) != qIMDb {
+			if prodIMDb != qIMDb {
 				continue
 			}
 			idMatched = true
@@ -670,4 +668,14 @@ func parseFlexTime(v any) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+// The tracker serializes IMDb IDs as numbers, dropping significant display
+// padding. Compare canonical IDs and return a usable IMDb identifier.
+func canonicalIMDb(raw string) string {
+	digits := strings.TrimLeft(cleanIMDbNumeric(raw), "0")
+	if digits == "" {
+		return ""
+	}
+	return "tt" + strings.Repeat("0", max(0, 7-len(digits))) + digits
 }
