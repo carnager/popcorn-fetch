@@ -1,0 +1,6 @@
+/popcorn-fetch
+config.toml
+*.db
+*.db-shm
+*.db-wal
+dist/

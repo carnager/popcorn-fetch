@@ -1,0 +1,100 @@
+# popcorn-fetch configuration
+# Copy to ~/.config/popcorn-fetch/config.toml and fill in your credentials.
+
+[server]
+listen = "127.0.0.1:8190"
+database = "~/.local/share/popcorn-fetch/state.db"
+log_level = "info"
+
+[popcorn]
+url = "http://127.0.0.1:8097"
+# Generate this in Popcorn Studio -> Settings -> Acquisition Bridge
+api_token = "pop_replace_with_shared_token"
+# Fallback poll interval for GET /api/acquisition/wanted (in addition to instant webhooks)
+poll_interval = "5m"
+# Automatically trigger Inbox import after rsync finishes copying a release
+auto_import = true
+
+[qbittorrent]
+url = "https://seedbox.example.com:8080"
+# qBittorrent 5.2+ API Key (Preferences -> WebUI -> API Key -> Generate, starts with qbt_)
+api_key = "qbt_replace_with_api_key"
+# Legacy username/password (only used when api_key is empty)
+username = ""
+password = ""
+# Dedicated category so popcorn-fetch never touches unrelated torrents
+category = "popcorn"
+# Optional save path override on the seedbox
+save_path = ""
+poll_interval = "30s"
+
+[transfer]
+# SSH host (can be an alias from ~/.ssh/config or user@hostname)
+ssh_host = "seedbox"
+ssh_user = ""
+ssh_port = 0
+ssh_key = ""
+# Optional path rewrite if qBittorrent reports a Docker/container path:
+# e.g. remote_path_from = "/downloads", remote_path_to = "/home/user/downloads"
+remote_path_from = ""
+remote_path_to = ""
+# Local Inbox folder on the Popcorn server where completed files are copied
+inbox_dir = "/mnt/nas/Videos/_incoming"
+# Optional rsync --bwlimit (e.g. "25M" or "0" for unlimited)
+bandwidth_limit = ""
+# Extra rsync arguments if needed
+extra_args = []
+
+# One or more indexers:
+#   type = "torrentsyndikat-v2" (native JSON API v2, no Prowlarr/Jackett needed)
+#   type = "torznab"            (generic Torznab XML endpoint)
+[[indexers]]
+name = "torrent-syndikat"
+type = "torrentsyndikat-v2"
+url = "https://tracker.example.com/your-api-path/v2/torrents"
+api_key = "YOUR_API_KEY"
+# Polite rate limiting for private trackers
+min_delay = "3s"
+freeleech_only = false
+prefer_freeleech = true
+
+# Optional additional Torznab-compatible indexer:
+# [[indexers]]
+# name = "other-tracker"
+# type = "torznab"
+# url = "https://tracker.example.com/api"
+# api_key = "replace_with_torznab_apikey"
+# min_delay = "3s"
+# movie_cats = [2000]
+# tv_cats = [5000]
+# freeleech_only = false
+# prefer_freeleech = true
+
+[quality]
+allowed_resolutions = ["2160p", "1080p", "720p"]
+preferred_resolutions = ["1080p", "2160p", "720p"]
+# Boosts German & Dual-Language releases
+preferred_languages = ["german", "dl"]
+# Set to ["german"] if you only want German/DL releases
+require_languages = []
+preferred_sources = ["bluray", "web-dl", "remux", "webrip"]
+preferred_codecs = ["hevc", "h264"]
+reject_terms = ["cam", "hdcam", "ts", "telesync", "tc", "telecine", "screener", "dvdscr", "korsub", "hc", "hardcoded"]
+must_contain = []
+min_seeders = 1
+min_movie_mb = 500
+max_movie_mb = 60000
+min_episode_mb = 80
+max_episode_mb = 15000
+prefer_freeleech = true
+# Set dry_run = true while tuning quality rules to log matches without grabbing
+dry_run = false
+
+# Optional per-media overrides (any field omitted inherits from [quality] above)
+[quality.movies]
+allowed_resolutions = ["1080p", "2160p"]
+preferred_resolutions = ["1080p", "2160p"]
+
+[quality.tv]
+allowed_resolutions = ["720p", "1080p"]
+preferred_resolutions = ["720p", "1080p"]

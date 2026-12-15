@@ -1,0 +1,13 @@
+[Unit]
+Description=Popcorn Fetch — external Torznab + qBittorrent + rsync acquisition daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/popcorn-fetch -config %h/.config/popcorn-fetch/config.toml
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
