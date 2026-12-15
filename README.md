@@ -30,8 +30,10 @@ Keep your private path and key in the local configuration. Migrating from
 a build that supplied the path internally requires updating this URL.
 
 When popcornd advertises recent releases, the fetcher requests separate newest-first
-movie and series listings from the native indexer. Each category gets one
-page at most every five minutes during wanted polling.
+movie and series listings from the native indexer. A background worker follows each listing back
+seven days, honoring the indexer rate limit. Subsequent polls check the
+newest page and continue only until the last successful sync. Each pass
+starts at most once every five minutes.
 Only titles passing the configured quality rules are sent to popcornd.
 The payload contains media type, TMDb ID and upload time. This feature
 and the read-only search endpoint never submit downloads.

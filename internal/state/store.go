@@ -112,6 +112,10 @@ CREATE TABLE IF NOT EXISTS deliveries(
  grab_id INTEGER PRIMARY KEY, notice BLOB NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
  due INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS recent_sync (
+ indexer TEXT NOT NULL, kind TEXT NOT NULL, newest INTEGER NOT NULL,
+ PRIMARY KEY (indexer,kind)
+);
 CREATE TABLE IF NOT EXISTS seen_guids (
 	indexer    TEXT NOT NULL,
 	guid       TEXT NOT NULL,
@@ -330,5 +334,17 @@ func (s *Store) FinishDelivery(ctx context.Context, id int64, ok bool) error {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE deliveries SET attempts=attempts+1,due=unixepoch()+(10 << min(attempts,7)) WHERE grab_id=?`, id)
+	return err
+}
+
+func (s *Store) RecentSince(ctx context.Context, indexer, kind string) (int64, error) {
+	var since int64
+	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(newest),0) FROM recent_sync WHERE indexer=? AND kind=?", indexer, kind).Scan(&since)
+	return since, err
+}
+
+func (s *Store) MarkRecent(ctx context.Context, indexer, kind string, newest int64) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO recent_sync(indexer,kind,newest) VALUES(?,?,?)
+ ON CONFLICT(indexer,kind) DO UPDATE SET newest=MAX(newest,excluded.newest)`, indexer, kind, newest)
 	return err
 }

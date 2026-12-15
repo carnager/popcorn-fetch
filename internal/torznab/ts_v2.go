@@ -137,45 +137,54 @@ func (c *TSv2Client) Search(ctx context.Context, q Query) ([]Release, error) {
 
 	var lastErr error
 	for _, term := range queries {
-		rels, err := c.fetchVideo(ctx, term, q)
+		page, err := c.fetchVideo(ctx, term, q, 0)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		if len(rels) > 0 {
-			return rels, nil
+		if len(page.Releases) > 0 {
+			return page.Releases, nil
 		}
 	}
 	return nil, lastErr
 }
 
-// Recent gives each media type its own page of newest releases.
-func (c *TSv2Client) Recent(ctx context.Context, kind string) ([]Release, error) {
-	return c.fetchVideo(ctx, "", Query{Kind: kind})
+// Use timestamps from the raw page. Even a page containing only rejected
+// uploads must advance the cursor and count toward the time boundary.
+type RecentPage struct {
+	Releases             []Release
+	Next, Newest, Oldest int64
 }
 
-func (c *TSv2Client) fetchVideo(ctx context.Context, term string, q Query) ([]Release, error) {
+func (c *TSv2Client) Recent(ctx context.Context, kind string, cursor int64) (RecentPage, error) {
+	return c.fetchVideo(ctx, "", Query{Kind: kind}, cursor)
+}
+
+func (c *TSv2Client) fetchVideo(ctx context.Context, term string, q Query, cursor int64) (RecentPage, error) {
 	if err := c.waitRateLimit(ctx); err != nil {
-		return nil, err
+		return RecentPage{}, err
 	}
 	params := url.Values{}
 	if term != "" {
 		params.Set("searchTerm", term)
 	} else {
+		if cursor > 0 {
+			params.Set("pageId", strconv.FormatInt(cursor, 10))
+		}
 		switch q.Kind {
 		case "movie":
 			params.Set("subCat", "movie")
 		case "tv":
 			params.Set("subCat", "series")
 		default:
-			return nil, fmt.Errorf("unsupported recent category %q", q.Kind)
+			return RecentPage{}, fmt.Errorf("unsupported recent category %q", q.Kind)
 		}
 	}
 	endpoint := c.cfg.URL + "/video.php?" + params.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return RecentPage{}, err
 	}
 	req.Header.Set("apiKey", c.cfg.APIKey)
 	req.Header.Set("Accept", "application/json")
@@ -183,15 +192,15 @@ func (c *TSv2Client) fetchVideo(ctx context.Context, term string, q Query) ([]Re
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("torrentsyndikat-v2 %s request failed: %w", c.cfg.Name, err)
+		return RecentPage{}, fmt.Errorf("torrentsyndikat-v2 %s request failed: %w", c.cfg.Name, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return nil, fmt.Errorf("torrentsyndikat-v2 %s read failed: %w", c.cfg.Name, err)
+		return RecentPage{}, fmt.Errorf("torrentsyndikat-v2 %s read failed: %w", c.cfg.Name, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("torrentsyndikat-v2 %s HTTP %d", c.cfg.Name, resp.StatusCode)
+		return RecentPage{}, fmt.Errorf("torrentsyndikat-v2 %s HTTP %d", c.cfg.Name, resp.StatusCode)
 	}
 	return c.parseResponse(body, q)
 }
@@ -227,6 +236,7 @@ func (c *TSv2Client) DownloadTorrent(ctx context.Context, downloadURL string) ([
 }
 
 type tsV2Envelope struct {
+	Next    any           `json:"nextPageId"`
 	Success *bool         `json:"success"`
 	Error   string        `json:"error"`
 	Message string        `json:"message"`
@@ -269,22 +279,29 @@ var (
 	reNormStrip  = regexp.MustCompile(`[^a-z0-9]+`)
 )
 
-func (c *TSv2Client) parseResponse(data []byte, q Query) ([]Release, error) {
+func (c *TSv2Client) parseResponse(data []byte, q Query) (RecentPage, error) {
 	var env tsV2Envelope
 	if err := json.Unmarshal(data, &env); err != nil {
-		return nil, fmt.Errorf("parse torrentsyndikat-v2 JSON from %s: %w", c.cfg.Name, err)
+		return RecentPage{}, fmt.Errorf("parse torrentsyndikat-v2 JSON from %s: %w", c.cfg.Name, err)
 	}
 	if env.Success != nil && !*env.Success {
 		msg := env.Error
 		if msg == "" {
 			msg = env.Message
 		}
-		return nil, fmt.Errorf("torrentsyndikat-v2 %s error: %s", c.cfg.Name, msg)
+		return RecentPage{}, fmt.Errorf("torrentsyndikat-v2 %s error: %s", c.cfg.Name, msg)
 	}
 
 	qIMDb := cleanIMDbNumeric(q.IMDbID)
 	out := make([]Release, 0, len(env.Data))
+	page := RecentPage{Next: int64(anyToInt(env.Next))}
 	for _, item := range env.Data {
+		if added := parseFlexTime(item.Added).Unix(); added > 0 {
+			page.Newest = max(page.Newest, added)
+			if page.Oldest == 0 || added < page.Oldest {
+				page.Oldest = added
+			}
+		}
 		name := strings.TrimSpace(item.Name)
 		idStr := anyToString(item.ID)
 		if name == "" || idStr == "" {
@@ -394,7 +411,8 @@ func (c *TSv2Client) parseResponse(data []byte, q Query) ([]Release, error) {
 			PublishedAt:       parseFlexTime(item.Added),
 		})
 	}
-	return out, nil
+	page.Releases = out
+	return page, nil
 }
 
 func matchesTSQuery(q Query, releaseName string, prod *tsV2Product, prodYear int) bool {

@@ -238,6 +238,7 @@ func TestEndToEndAcquisitionLifecycle(t *testing.T) {
 
 func TestRecentListingPublishesOnlyQualityMatchedIDs(t *testing.T) {
 	var polls, posts int
+	now := time.Now().Unix()
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/acquisition/wanted":
@@ -245,27 +246,38 @@ func TestRecentListingPublishesOnlyQualityMatchedIDs(t *testing.T) {
 		case "/v2/torrents/video.php":
 			polls++
 			if r.Header.Get("apiKey") != "test-key" {
-				t.Error("wrong listing request")
+				t.Error("wrong credential")
 			}
 			switch r.URL.RawQuery {
 			case "subCat=series":
-				fmt.Fprint(w, `{"data":[{"id":5,"name":"Show.S01E01.1080p.WEB-DL","size":1000000000,"seeders":8,"added":1700300000,"subCat":"series","product":{"productType":"series","tmdbId":91}}]}`)
-				return
+				fmt.Fprintf(w, `{"data":[{"id":5,"name":"Show.S01E01.1080p.WEB-DL","size":1000000000,"seeders":8,"added":%d,"subCat":"series","product":{"productType":"series","tmdbId":91}}]}`, now)
 			case "subCat=movie":
+				fmt.Fprintf(w, `{"nextPageId":71,"data":[
+    {"id":1,"name":"Fixture.2025.1080p.WEB-DL","size":5000000000,"seeders":12,"added":%d,"subCat":"movie","product":{"productType":"movie","tmdbId":91}},
+    {"id":2,"name":"Fixture.2025.1080p.WEB-DL","size":5000000000,"seeders":12,"added":%d,"subCat":"movie","product":{"productType":"movie","tmdbId":91}}]}`, now, now-300)
+			case "pageId=71&subCat=movie":
+				fmt.Fprintf(w, `{"nextPageId":60,"data":[{"id":3,"name":"Bad.2025.1080p.WEB-DL","size":5000000000,"seeders":0,"added":%d,"subCat":"movie","product":{"productType":"movie","tmdbId":92}}]}`, now-500)
+			case "pageId=60&subCat=movie":
+				fmt.Fprintf(w, `{"nextPageId":44,"data":[
+    {"id":6,"name":"Older.2025.1080p.WEB-DL","size":5000000000,"seeders":12,"added":%d,"subCat":"movie","product":{"productType":"movie","tmdbId":93}},
+    {"id":7,"name":"Expired.2025.1080p.WEB-DL","size":5000000000,"seeders":12,"added":%d,"subCat":"movie","product":{"productType":"movie","tmdbId":94}}]}`, now-6*86400, now-8*86400)
 			default:
 				t.Errorf("unexpected listing filter %q", r.URL.RawQuery)
 			}
-			fmt.Fprint(w, `{"data":[
-   {"id":1,"name":"Fixture.2025.1080p.WEB-DL","size":5000000000,"seeders":12,"added":1700100000,"subCat":"movie","product":{"productType":"movie","tmdbId":91}},
-   {"id":2,"name":"Fixture.2025.1080p.WEB-DL","size":5000000000,"seeders":12,"added":1700200000,"subCat":"movie","product":{"productType":"movie","tmdbId":91}},
-   {"id":3,"name":"Bad.2025.1080p.WEB-DL","size":5000000000,"seeders":0,"added":1700300000,"subCat":"movie","product":{"productType":"movie","tmdbId":92}},
-   {"id":4,"name":"Music","seeders":21,"subCat":"vmusic","added":1700400000}
-   ]}`)
 		case "/api/acquisition/recent":
 			posts++
-			raw, _ := io.ReadAll(r.Body)
-			if string(raw) != `[{"kind":"tv","tmdbId":91,"added":1700300000},{"kind":"movie","tmdbId":91,"added":1700200000}]` {
-				t.Errorf("unexpected payload %s", raw)
+			var got []popcorn.RecentTitle
+			if json.NewDecoder(r.Body).Decode(&got) != nil || len(got) != 1 {
+				t.Errorf("unexpected titles %+v", got)
+				return
+			}
+			title := got[0]
+			if title.TMDbID == 93 {
+				if title.Kind != "movie" || title.Added != now-6*86400 {
+					t.Error(title)
+				}
+			} else if title.TMDbID != 91 || title.Added != now {
+				t.Error(title)
 			}
 			w.WriteHeader(204)
 		default:
@@ -279,13 +291,27 @@ func TestRecentListingPublishesOnlyQualityMatchedIDs(t *testing.T) {
 	cfg.QBittorrent.URL = mock.URL
 	cfg.Quality = config.QualityConfig{MinSeeders: 1}
 	cfg.Indexers = []config.IndexerConfig{{Name: "mock", Type: "torrentsyndikat-v2", URL: mock.URL + "/v2/torrents", APIKey: "test-key", MinDelay: "0s"}}
-	eng, err := New(cfg, nil, Options{Logger: slog.Default()})
+	store, err := state.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng.SyncWanted(t.Context())
-	eng.SyncWanted(t.Context())
-	if polls != 2 || posts != 1 {
-		t.Fatalf("polls %d posts %d", polls, posts)
+	defer store.Close()
+	for i := range 2 {
+		eng, err := New(cfg, store, Options{Logger: slog.Default()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng.SyncWanted(t.Context())
+		select {
+		case <-eng.recentTrigger:
+		default:
+			t.Fatal("missing discovery signal")
+		}
+		eng.syncRecent(t.Context())
+		eng.syncRecent(t.Context())
+		// A fresh worker with the same database only needs the newest page per category.
+		if polls != 4+i*2 || posts != 3+i*2 {
+			t.Fatalf("pass %d polls %d posts %d", i, polls, posts)
+		}
 	}
 }

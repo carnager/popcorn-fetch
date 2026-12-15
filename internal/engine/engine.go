@@ -58,6 +58,7 @@ type Engine struct {
 	copying         map[int64]bool
 	lastReportedPct map[int64]int
 	syncTrigger     chan struct{}
+	recentTrigger   chan struct{}
 }
 
 type Options struct {
@@ -109,6 +110,7 @@ func New(cfg config.Config, store *state.Store, opts Options) (*Engine, error) {
 		copying:         make(map[int64]bool),
 		lastReportedPct: make(map[int64]int),
 		syncTrigger:     make(chan struct{}, 1),
+		recentTrigger:   make(chan struct{}, 1),
 	}, nil
 }
 
@@ -158,7 +160,18 @@ func (e *Engine) Run(ctx context.Context) error {
 			}
 		}
 	}
-	wg.Add(3)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-e.recentTrigger:
+				e.syncRecent(ctx)
+			}
+		}
+	}()
 	go loop(wantedEvery, e.syncTrigger, e.SyncWanted)
 	go loop(qbitEvery, nil, e.PollDownloads)
 	go loop(10*time.Second, nil, e.retryDeliveries)
@@ -326,7 +339,10 @@ func (e *Engine) SyncWanted(ctx context.Context) {
 		e.ProcessRequest(ctx, req, false)
 	}
 	if wanted.RecentReleases {
-		e.syncRecent(ctx)
+		select {
+		case e.recentTrigger <- struct{}{}:
+		default:
+		}
 	}
 	for _, show := range wanted.MonitoredShows {
 		if !show.Enabled {
@@ -1127,42 +1143,71 @@ func (e *Engine) syncRecent(ctx context.Context) {
 	}
 	e.lastRecent = time.Now()
 	e.mu.Unlock()
-	newest := map[string]popcorn.RecentTitle{}
 	for _, ix := range e.indexers {
-		feed, ok := ix.(interface {
-			Recent(context.Context, string) ([]torznab.Release, error)
-		})
+		feed, ok := ix.(recentFeed)
 		if !ok {
 			continue
 		}
 		for _, kind := range []string{"movie", "tv"} {
-			releases, err := feed.Recent(ctx, kind)
-			if err != nil {
-				e.log.Warn("recent listing unavailable", "indexer", ix.Name(), "kind", kind, "error", err)
-				continue
+			if ctx.Err() != nil {
+				return
 			}
-			for _, rel := range releases {
-				if rel.DiscoveryKind != kind || rel.TMDbID <= 0 || rel.PublishedAt.IsZero() || !score.Evaluate(rel, kind, e.cfg.Quality, e.ixByName[ix.Name()]).Accepted {
-					continue
-				}
-				key := fmt.Sprintf("%s:%d", kind, rel.TMDbID)
-				if rel.PublishedAt.Unix() > newest[key].Added {
-					newest[key] = popcorn.RecentTitle{Kind: kind, TMDbID: rel.TMDbID, Added: rel.PublishedAt.Unix()}
-				}
+			if err := e.syncCategory(ctx, feed, kind); err != nil && ctx.Err() == nil {
+				e.log.Warn("recent release sync interrupted", "indexer", ix.Name(), "kind", kind, "error", err)
 			}
 		}
 	}
-	if len(newest) == 0 {
-		return
+}
+
+type recentFeed interface {
+	Name() string
+	Recent(context.Context, string, int64) (torznab.RecentPage, error)
+}
+
+// Commit the high-water mark only after popcornd has accepted every page.
+// Replaying a partial pass is safe because popcornd upserts by title ID.
+func (e *Engine) syncCategory(ctx context.Context, feed recentFeed, kind string) error {
+	since, err := e.store.RecentSince(ctx, feed.Name(), kind)
+	if err != nil {
+		return err
 	}
-	titles := make([]popcorn.RecentTitle, 0, len(newest))
-	for _, t := range newest {
-		titles = append(titles, t)
+	cutoff := time.Now().Add(-7 * 24 * time.Hour).Unix()
+	stopAt := max(since, cutoff)
+	seen := map[int64]bool{}
+	sent := map[int]int64{}
+	var cursor, newest int64
+	for {
+		if seen[cursor] {
+			return fmt.Errorf("repeated listing cursor")
+		}
+		seen[cursor] = true
+		page, err := feed.Recent(ctx, kind, cursor)
+		if err != nil {
+			return err
+		}
+		newest = max(newest, page.Newest)
+		titles := []popcorn.RecentTitle{}
+		sort.SliceStable(page.Releases, func(i, j int) bool { return page.Releases[i].PublishedAt.After(page.Releases[j].PublishedAt) })
+		for _, rel := range page.Releases {
+			added := rel.PublishedAt.Unix()
+			if rel.DiscoveryKind != kind || rel.TMDbID <= 0 || added < cutoff || added <= sent[rel.TMDbID] || !score.Evaluate(rel, kind, e.cfg.Quality, e.ixByName[feed.Name()]).Accepted {
+				continue
+			}
+			titles = append(titles, popcorn.RecentTitle{Kind: kind, TMDbID: rel.TMDbID, Added: added})
+			sent[rel.TMDbID] = added
+		}
+		if len(titles) > 0 {
+			if err := e.popcorn.PublishRecent(ctx, titles); err != nil {
+				return err
+			}
+		}
+		if page.Next <= 0 || page.Oldest == 0 || page.Oldest <= stopAt {
+			break
+		}
+		cursor = page.Next
 	}
-	sort.Slice(titles, func(i, j int) bool { return titles[i].Added > titles[j].Added })
-	if err := e.popcorn.PublishRecent(ctx, titles[:min(len(titles), 100)]); err != nil {
-		e.log.Warn("recent titles delivery failed", "error", err)
-	} else {
-		e.log.Debug("recent titles delivered", "count", len(titles))
+	if len(seen) > 1 {
+		e.log.Info("recent release history synchronized", "kind", kind, "pages", len(seen), "titles", len(sent))
 	}
+	return e.store.MarkRecent(ctx, feed.Name(), kind, newest)
 }
